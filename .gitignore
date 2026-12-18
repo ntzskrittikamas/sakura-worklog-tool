@@ -1,0 +1,13 @@
+# Environment & secrets
+.env
+.env.local
+
+# Personal daily worklog files (keep .gitkeep)
+logs/*.json
+
+# Dependencies (if any)
+node_modules/
+
+# OS / Editor
+.DS_Store
+Thumbs.db
