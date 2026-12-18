@@ -42,6 +42,10 @@ javascript:(()=>{if(!location.href.includes('task.netizen.cloud/sakura')){locati
 | `node sakura_sync.mjs --date=2026-12-18` | ระบุวันที่ต้องการ sync (`logs/2026-12-18.json`) |
 | `node sakura_sync.mjs --standup` | ยิงงานประจำ (Stand-up) จากค่าใน `.env` (`09:00-10:00`) |
 | `node sakura_sync.mjs --standup --dry-run` | ทดสอบดู Payload ของงาน Stand-up |
+| `node sakura_sync.mjs --sync-origami --date=2026-12-18 --dry-run` | ดูรายการงาน `COMPLETED` บน Sakura ที่ยังไม่ sync เข้า Origami ของวันที่ระบุ |
+| `node sakura_sync.mjs --sync-origami --date=2026-12-18` | สั่ง **Sync to Origami Life** เฉพาะการ์ด `COMPLETED` ที่ยังไม่ sync ของวันที่ระบุ (ยิงตรงผ่าน `/sakura/api/sync/origami` และแสดง SSE log สด) |
+
+*(สำหรับ `--sync-origami`: ตั้งค่า `ORIGAMI_EMAIL` และ `ORIGAMI_PASSWORD` ใน `.env` ก่อน สคริปต์จะ map ชื่อโปรเจกต์ Origami เช่น `T_OC_*` → `OC : SAP S/4HANA Public Cloud IMP Project`, `T_STD_*` → `Standard Team` และเลือก `Development` / `Int-Meeting` ให้อัตโนมัติ หรือ override ด้วย `--project="..."` และ `--activity-type="..."`)*
 
 #### รูปแบบไฟล์ `logs/YYYY-MM-DD.json`
 ```json

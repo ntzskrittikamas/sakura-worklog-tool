@@ -12,6 +12,7 @@
  *   node sakura_sync.mjs --date=2026-12-18  # Sync a specific date
  *   node sakura_sync.mjs --standup          # Sync daily stand-up from .env
  *   node sakura_sync.mjs --standup --dry-run
+ *   node sakura_sync.mjs --sync-origami --date=2026-12-18 [--dry-run]
  */
 
 import fs from 'node:fs';
@@ -22,9 +23,25 @@ const ENV_PATH = path.join(ROOT_DIR, '.env');
 const LOGS_DIR = path.join(ROOT_DIR, 'logs');
 
 const SAKURA_CALENDAR_URL = 'https://task.netizen.cloud/sakura/assistant/calendar';
+const SAKURA_ORIGAMI_SYNC_URL = 'https://task.netizen.cloud/sakura/api/sync/origami';
 const NEXT_ACTION_CREATE_WORKLOG = '4077c73626aeea40d2f5b4954e16829afac8ce4f27';
+const NEXT_ACTION_LIST_WORKLOGS = '705f11d0178bd22d5febb0785f4076c57bfae7fcb3';
 const NEXT_ROUTER_STATE_TREE =
   '%5B%22%22%2C%7B%22children%22%3A%5B%22assistant%22%2C%7B%22children%22%3A%5B%22calendar%22%2C%7B%22children%22%3A%5B%22__PAGE__%22%2C%7B%7D%2Cnull%2Cnull%2C0%5D%7D%2Cnull%2Cnull%2C0%5D%7D%2Cnull%2Cnull%2C4%5D%7D%2Cnull%2Cnull%2C24%5D';
+
+// Exact Sakura Project Key -> Origami Target Project Search Name mapping
+const DEFAULT_ORIGAMI_PROJECT_MAP = {
+  AJP: 'A.J.Plast : SAP S/4HANA Public Cloud Project (IMP)',
+  TBAS: 'TBAS SSS - Handy  Project Development Program',
+  SIC: 'SIC : SAP S/4HANA Public Cloud (IMP)',
+  SMPC: 'SMPC : SAP S/4HANA Public Cloud Project (IMP)',
+  STD: 'Standard Team',
+  OC: 'OC : SAP S/4HANA Public Cloud IMP Project',
+  RTC: 'RTC AMO Support',
+  JOURNAL: 'Journal : SAP S/4HANA Public Cloud IMP Project',
+  SWAN: 'SWAN : SAP HANA Private Cloud IMP Project',
+  SC: 'SC : SAP S/4HANA Cloud Private IMP Project',
+};
 
 const LUNCH_START_MIN = 12 * 60; // 12:00
 const LUNCH_END_MIN = 13 * 60;   // 13:00
@@ -218,6 +235,120 @@ async function postWorklog(cookieHeader, payload) {
   return { status: res.status, revalidated: res.headers.get('x-action-revalidated') };
 }
 
+async function listWorklogs(cookieHeader, userId, startDate, endDate) {
+  const res = await fetch(SAKURA_CALENDAR_URL, {
+    method: 'POST',
+    headers: {
+      accept: 'text/x-component',
+      'content-type': 'text/plain;charset=UTF-8',
+      cookie: cookieHeader,
+      origin: 'https://task.netizen.cloud',
+      referer: SAKURA_CALENDAR_URL,
+      'next-action': NEXT_ACTION_LIST_WORKLOGS,
+      'next-router-state-tree': NEXT_ROUTER_STATE_TREE,
+    },
+    body: JSON.stringify([userId, startDate, endDate]),
+    redirect: 'manual',
+  });
+
+  if (res.status >= 300 && res.status < 400) {
+    throw new Error(`HTTP ${res.status} Redirect — your SAKURA_COOKIE may be expired. Please refresh it in .env.`);
+  }
+  const text = await res.text();
+  if (res.status !== 200) {
+    throw new Error(`HTTP ${res.status}: ${text.slice(0, 200)}`);
+  }
+
+  // Parse Next.js RSC flight payload (line starting with "1:")
+  for (const line of text.split(/\r?\n/)) {
+    if (line.startsWith('1:')) {
+      const parsed = JSON.parse(line.slice(2));
+      if (Array.isArray(parsed)) return parsed;
+    }
+  }
+  return [];
+}
+
+function resolveOrigamiProjectName(taskId, env, cliOverride) {
+  if (cliOverride) return cliOverride;
+  let customMap = {};
+  if (env.ORIGAMI_PROJECT_MAP_JSON) {
+    try {
+      customMap = JSON.parse(env.ORIGAMI_PROJECT_MAP_JSON);
+    } catch {
+      // ignore invalid JSON
+    }
+  }
+  const map = { ...DEFAULT_ORIGAMI_PROJECT_MAP, ...customMap };
+  const match = String(taskId || '').match(/^T_([A-Za-z0-9]+)_/i);
+  const key = match ? match[1].toUpperCase() : '';
+  return map[key] || key || '';
+}
+
+function resolveActivityType(taskId, comment, cliOverride) {
+  if (cliOverride) return cliOverride;
+  const id = String(taskId || '').toUpperCase();
+  const text = String(comment || '').toLowerCase();
+  if (
+    id.startsWith('T_STD_') ||
+    /\b(stand-?up|meeting|sync|self-planning)\b/i.test(text)
+  ) {
+    return 'Int-Meeting';
+  }
+  return 'Development';
+}
+
+async function syncWorklogToOrigami(cookieHeader, { worklogId, email, password, projectName, activityType }) {
+  const res = await fetch(SAKURA_ORIGAMI_SYNC_URL, {
+    method: 'POST',
+    headers: {
+      'content-type': 'application/json',
+      cookie: cookieHeader,
+      origin: 'https://task.netizen.cloud',
+      referer: SAKURA_CALENDAR_URL,
+    },
+    body: JSON.stringify({ worklogId, email, password, projectName, activityType }),
+    redirect: 'manual',
+  });
+
+  if (res.status >= 300 && res.status < 400) {
+    throw new Error(`HTTP ${res.status} Redirect — your SAKURA_COOKIE may be expired.`);
+  }
+  if (!res.ok) {
+    const errText = await res.text();
+    throw new Error(`HTTP ${res.status}: ${errText.slice(0, 200)}`);
+  }
+
+  let syncComplete = false;
+  let activityId = null;
+  let lastError = null;
+  const reader = res.body.getReader();
+  const decoder = new TextDecoder();
+  let buffer = '';
+
+  while (true) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    buffer += decoder.decode(value, { stream: true });
+    const lines = buffer.split('\n');
+    buffer = lines.pop() || '';
+
+    for (const rawLine of lines) {
+      const line = rawLine.trim();
+      if (!line.startsWith('data: ')) continue;
+      const msg = line.slice(6).trim();
+      if (!msg) continue;
+      console.log(`   ${msg}`);
+      const idMatch = msg.match(/Activity ID:\s*([A-Za-z0-9_-]+)/i);
+      if (idMatch) activityId = idMatch[1];
+      if (msg === '✅ SYNC_COMPLETE') syncComplete = true;
+      if (msg.startsWith('❌') || msg === '[!] NEED_PROJECT_NAME') lastError = msg;
+    }
+  }
+
+  return { syncComplete, activityId, lastError };
+}
+
 // ---------------------------------------------------------------------------
 // 5. CLI Argument Parsing & Main Flow
 // ---------------------------------------------------------------------------
@@ -226,16 +357,22 @@ function parseArgs(argv) {
     dryRun: false,
     standup: false,
     plan: false,
+    syncOrigami: false,
     date: getLocalToday(),
     file: null,
+    project: null,
+    activityType: null,
   };
 
   for (const arg of argv) {
     if (arg === '--dry-run') opts.dryRun = true;
     else if (arg === '--standup') opts.standup = true;
     else if (arg === '--plan') opts.plan = true;
+    else if (arg === '--sync-origami') opts.syncOrigami = true;
     else if (arg.startsWith('--date=')) opts.date = arg.slice('--date='.length).trim();
     else if (arg.startsWith('--file=')) opts.file = arg.slice('--file='.length).trim();
+    else if (arg.startsWith('--project=')) opts.project = arg.slice('--project='.length).trim();
+    else if (arg.startsWith('--activity-type=')) opts.activityType = arg.slice('--activity-type='.length).trim();
     else if (arg === '--help' || arg === '-h') {
       console.log(`
 Sakura Worklog Sync CLI
@@ -243,12 +380,15 @@ Usage:
   node sakura_sync.mjs [options]
 
 Options:
-  --date=YYYY-MM-DD   Target date (default: today ${getLocalToday()})
-  --file=<path>       Override JSON log file path (default: logs/<date>.json)
-  --standup           Sync daily stand-up from .env
-  --plan              When used with --standup, log as PLANNED instead of COMPLETED
-  --dry-run           Preview schedule & payloads without calling Sakura API
-  -h, --help          Show this help
+  --date=YYYY-MM-DD         Target date (default: today ${getLocalToday()})
+  --file=<path>             Override JSON log file path (default: logs/<date>.json)
+  --standup                 Sync daily stand-up from .env
+  --plan                    When used with --standup, log as PLANNED instead of COMPLETED
+  --sync-origami            Sync completed Sakura calendar worklogs for --date to Origami Life
+  --project="<name>"        Override Origami Target Project Search name (with --sync-origami)
+  --activity-type="<type>"  Override Origami Activity Type: Development | Int-Meeting
+  --dry-run                 Preview schedule & payloads without calling Sakura/Origami write APIs
+  -h, --help                Show this help
 `);
       process.exit(0);
     }
@@ -279,6 +419,82 @@ async function main() {
 
   const standupStart = env.STANDUP_START || '09:00';
   const standupEnd = env.STANDUP_END || '10:00';
+
+  // Mode 0: --sync-origami
+  if (opts.syncOrigami) {
+    if (!jwt || !jwtPayload?.userId) {
+      console.error('❌ Missing or invalid SAKURA_COOKIE in .env (required to fetch Sakura worklogs).');
+      process.exit(1);
+    }
+    const origamiEmail = env.ORIGAMI_EMAIL || process.env.ORIGAMI_EMAIL || '';
+    const origamiPassword = env.ORIGAMI_PASSWORD || process.env.ORIGAMI_PASSWORD || '';
+    if (!opts.dryRun && (!origamiEmail || !origamiPassword)) {
+      console.error('❌ Missing ORIGAMI_EMAIL or ORIGAMI_PASSWORD in .env.');
+      process.exit(1);
+    }
+
+    console.log(`\n🔎 Fetching Sakura worklogs for ${opts.date}...`);
+    const allWorklogs = await listWorklogs(cookieHeader, userId, opts.date, opts.date);
+    const eligible = allWorklogs.filter(
+      (w) => w.date === opts.date && w.status === 'COMPLETED' && w.origamiSyncStatus !== 'SUCCESS'
+    );
+
+    if (eligible.length === 0) {
+      console.log(`✅ No unsynced COMPLETED worklogs found for ${opts.date}.`);
+      return;
+    }
+
+    const planRows = eligible.map((w) => ({
+      worklogId: w.id,
+      Task: w.taskId,
+      Time: `${w.startTime}-${w.endTime}`,
+      ActivityType: resolveActivityType(w.taskId, w.comment, opts.activityType),
+      OrigamiProject: resolveOrigamiProjectName(w.taskId, env, opts.project),
+      Comment: w.comment || '',
+    }));
+
+    console.log(`\n📅 Origami Sync Plan for ${opts.date}${opts.dryRun ? ' [DRY-RUN]' : ''}`);
+    console.table(planRows.map(({ worklogId, ...rest }) => rest));
+
+    if (opts.dryRun) {
+      console.log('🧪 Dry-run complete. No requests were sent to Origami.');
+      return;
+    }
+
+    const results = [];
+    for (const row of planRows) {
+      console.log(`\n🚀 Syncing [${row.Task}] ${row.Time} -> "${row.OrigamiProject}" (${row.ActivityType})...`);
+      try {
+        const res = await syncWorklogToOrigami(cookieHeader, {
+          worklogId: row.worklogId,
+          email: origamiEmail,
+          password: origamiPassword,
+          projectName: row.OrigamiProject,
+          activityType: row.ActivityType,
+        });
+        results.push({
+          Task: row.Task,
+          Time: row.Time,
+          ActivityType: row.ActivityType,
+          OrigamiID: res.activityId || '-',
+          Status: res.syncComplete ? '✅ SYNC_COMPLETE' : `⚠️ ${res.lastError || 'Check logs'}`,
+        });
+      } catch (err) {
+        console.error(`❌ Failed: ${err.message}`);
+        results.push({
+          Task: row.Task,
+          Time: row.Time,
+          ActivityType: row.ActivityType,
+          OrigamiID: '-',
+          Status: `❌ ${err.message}`,
+        });
+      }
+    }
+
+    console.log('\n📊 Origami Sync Summary:');
+    console.table(results);
+    return;
+  }
 
   // Mode A: --standup
   if (opts.standup) {
