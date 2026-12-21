@@ -21,10 +21,11 @@ import path from 'node:path';
 const ROOT_DIR = import.meta.dirname;
 const ENV_PATH = path.join(ROOT_DIR, '.env');
 const LOGS_DIR = path.join(ROOT_DIR, 'logs');
+const PROJECT_MAP_PATH = path.join(ROOT_DIR, 'project_map.json');
 
 const SAKURA_CALENDAR_URL = 'https://task.netizen.cloud/sakura/assistant/calendar';
 const SAKURA_ORIGAMI_SYNC_URL = 'https://task.netizen.cloud/sakura/api/sync/origami';
-const NEXT_ACTION_CREATE_WORKLOG = '4077c73626aeea40d2f5b4954e16829afac8ce4f27';
+const NEXT_ACTION_CREATE_WORKLOG = '40598e2b64722edb6bda40c8c8dd691aa815479197';
 const NEXT_ACTION_LIST_WORKLOGS = '705f11d0178bd22d5febb0785f4076c57bfae7fcb3';
 const NEXT_ROUTER_STATE_TREE =
   '%5B%22%22%2C%7B%22children%22%3A%5B%22assistant%22%2C%7B%22children%22%3A%5B%22calendar%22%2C%7B%22children%22%3A%5B%22__PAGE__%22%2C%7B%7D%2Cnull%2Cnull%2C0%5D%7D%2Cnull%2Cnull%2C0%5D%7D%2Cnull%2Cnull%2C4%5D%7D%2Cnull%2Cnull%2C24%5D';
@@ -269,17 +270,36 @@ async function listWorklogs(cookieHeader, userId, startDate, endDate) {
   return [];
 }
 
-function resolveOrigamiProjectName(taskId, env, cliOverride) {
-  if (cliOverride) return cliOverride;
-  let customMap = {};
+function loadProjectMap(env = {}) {
+  let fileMap = {};
+  if (fs.existsSync(PROJECT_MAP_PATH)) {
+    try {
+      fileMap = JSON.parse(fs.readFileSync(PROJECT_MAP_PATH, 'utf8'));
+    } catch (err) {
+      console.warn(`⚠️  Could not parse project_map.json: ${err.message}`);
+    }
+  }
+  let envMap = {};
   if (env.ORIGAMI_PROJECT_MAP_JSON) {
     try {
-      customMap = JSON.parse(env.ORIGAMI_PROJECT_MAP_JSON);
+      envMap = JSON.parse(env.ORIGAMI_PROJECT_MAP_JSON);
     } catch {
       // ignore invalid JSON
     }
   }
-  const map = { ...DEFAULT_ORIGAMI_PROJECT_MAP, ...customMap };
+  return { ...DEFAULT_ORIGAMI_PROJECT_MAP, ...fileMap, ...envMap };
+}
+
+function saveProjectMap(mapObj) {
+  const sorted = Object.fromEntries(
+    Object.entries(mapObj).sort(([a], [b]) => a.localeCompare(b))
+  );
+  fs.writeFileSync(PROJECT_MAP_PATH, JSON.stringify(sorted, null, 2) + '\n', 'utf8');
+}
+
+function resolveOrigamiProjectName(taskId, env, cliOverride) {
+  if (cliOverride) return cliOverride;
+  const map = loadProjectMap(env);
   const match = String(taskId || '').match(/^T_([A-Za-z0-9]+)_/i);
   const key = match ? match[1].toUpperCase() : '';
   return map[key] || key || '';
@@ -358,18 +378,40 @@ function parseArgs(argv) {
     standup: false,
     plan: false,
     syncOrigami: false,
+    mapList: false,
+    mapSet: null,
+    mapDel: null,
     date: getLocalToday(),
     file: null,
     project: null,
     activityType: null,
   };
 
-  for (const arg of argv) {
+  for (let i = 0; i < argv.length; i++) {
+    const arg = argv[i];
     if (arg === '--dry-run') opts.dryRun = true;
     else if (arg === '--standup') opts.standup = true;
     else if (arg === '--plan') opts.plan = true;
     else if (arg === '--sync-origami') opts.syncOrigami = true;
-    else if (arg.startsWith('--date=')) opts.date = arg.slice('--date='.length).trim();
+    else if (arg === '--map-list') opts.mapList = true;
+    else if (arg === '--map-set') {
+      const key = argv[i + 1];
+      const val = argv[i + 2];
+      if (!key || !val || key.startsWith('--') || val.startsWith('--')) {
+        console.error('❌ Usage: node sakura_sync.mjs --map-set <SAKURA_KEY> "<ORIGAMI_PROJECT_NAME>"');
+        process.exit(1);
+      }
+      opts.mapSet = { key: key.toUpperCase(), val };
+      i += 2;
+    } else if (arg === '--map-del') {
+      const key = argv[i + 1];
+      if (!key || key.startsWith('--')) {
+        console.error('❌ Usage: node sakura_sync.mjs --map-del <SAKURA_KEY>');
+        process.exit(1);
+      }
+      opts.mapDel = key.toUpperCase();
+      i += 1;
+    } else if (arg.startsWith('--date=')) opts.date = arg.slice('--date='.length).trim();
     else if (arg.startsWith('--file=')) opts.file = arg.slice('--file='.length).trim();
     else if (arg.startsWith('--project=')) opts.project = arg.slice('--project='.length).trim();
     else if (arg.startsWith('--activity-type=')) opts.activityType = arg.slice('--activity-type='.length).trim();
@@ -380,15 +422,18 @@ Usage:
   node sakura_sync.mjs [options]
 
 Options:
-  --date=YYYY-MM-DD         Target date (default: today ${getLocalToday()})
-  --file=<path>             Override JSON log file path (default: logs/<date>.json)
-  --standup                 Sync daily stand-up from .env
-  --plan                    When used with --standup, log as PLANNED instead of COMPLETED
-  --sync-origami            Sync completed Sakura calendar worklogs for --date to Origami Life
-  --project="<name>"        Override Origami Target Project Search name (with --sync-origami)
-  --activity-type="<type>"  Override Origami Activity Type: Development | Int-Meeting
-  --dry-run                 Preview schedule & payloads without calling Sakura/Origami write APIs
-  -h, --help                Show this help
+  --date=YYYY-MM-DD            Target date (default: today ${getLocalToday()})
+  --file=<path>                Override JSON log file path (default: logs/<date>.json)
+  --standup                    Sync daily stand-up from .env
+  --plan                       When used with --standup, log as PLANNED instead of COMPLETED
+  --sync-origami               Sync completed Sakura calendar worklogs for --date to Origami Life
+  --project="<name>"           Override Origami Target Project Search name (with --sync-origami)
+  --activity-type="<type>"     Override Origami Activity Type: Development | Int-Meeting
+  --map-list                   List all Sakura -> Origami project name mappings (project_map.json)
+  --map-set <KEY> "<NAME>"     Add or update a Sakura -> Origami project mapping
+  --map-del <KEY>              Delete a Sakura -> Origami project mapping
+  --dry-run                    Preview schedule & payloads without calling Sakura/Origami write APIs
+  -h, --help                   Show this help
 `);
       process.exit(0);
     }
@@ -399,6 +444,38 @@ Options:
 async function main() {
   const opts = parseArgs(process.argv.slice(2));
   const env = loadEnv(ENV_PATH);
+
+  // Mode M: Project Mapping Maintenance (no auth required)
+  if (opts.mapList) {
+    const map = loadProjectMap(env);
+    console.log(`\n🗺️  Sakura -> Origami Project Mapping (${path.basename(PROJECT_MAP_PATH)}):`);
+    console.table(
+      Object.entries(map)
+        .sort(([a], [b]) => a.localeCompare(b))
+        .map(([SakuraKey, OrigamiProjectName]) => ({ SakuraKey, OrigamiProjectName }))
+    );
+    return;
+  }
+
+  if (opts.mapSet) {
+    const map = loadProjectMap({});
+    map[opts.mapSet.key] = opts.mapSet.val;
+    saveProjectMap(map);
+    console.log(`✅ Saved mapping: ${opts.mapSet.key} -> "${opts.mapSet.val}" in project_map.json`);
+    return;
+  }
+
+  if (opts.mapDel) {
+    const map = loadProjectMap({});
+    if (!(opts.mapDel in map)) {
+      console.log(`ℹ️  Key "${opts.mapDel}" not found in project_map.json.`);
+      return;
+    }
+    delete map[opts.mapDel];
+    saveProjectMap(map);
+    console.log(`🗑️  Removed mapping for "${opts.mapDel}" from project_map.json`);
+    return;
+  }
 
   const rawCookie = env.SAKURA_COOKIE || env.SAKURA_TOKEN || process.env.SAKURA_COOKIE || '';
   const jwt = extractSessionJwt(rawCookie);
