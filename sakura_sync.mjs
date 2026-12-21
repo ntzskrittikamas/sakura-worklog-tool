@@ -26,7 +26,8 @@ const PROJECT_MAP_PATH = path.join(ROOT_DIR, 'project_map.json');
 const SAKURA_CALENDAR_URL = 'https://task.netizen.cloud/sakura/assistant/calendar';
 const SAKURA_ORIGAMI_SYNC_URL = 'https://task.netizen.cloud/sakura/api/sync/origami';
 const NEXT_ACTION_CREATE_WORKLOG = '40598e2b64722edb6bda40c8c8dd691aa815479197';
-const NEXT_ACTION_LIST_WORKLOGS = '705f11d0178bd22d5febb0785f4076c57bfae7fcb3';
+const NEXT_ACTION_LIST_WORKLOGS = '703a9013c0b967a1486e348eb21cd7534b9d398c7e';
+const NEXT_ACTION_SEARCH_TASKS = '609c930a3e070b5fc0f8ada6817e8aef84bbfa24c1';
 const NEXT_ROUTER_STATE_TREE =
   '%5B%22%22%2C%7B%22children%22%3A%5B%22assistant%22%2C%7B%22children%22%3A%5B%22calendar%22%2C%7B%22children%22%3A%5B%22__PAGE__%22%2C%7B%7D%2Cnull%2Cnull%2C0%5D%7D%2Cnull%2Cnull%2C0%5D%7D%2Cnull%2Cnull%2C4%5D%7D%2Cnull%2Cnull%2C24%5D';
 
@@ -270,6 +271,39 @@ async function listWorklogs(cookieHeader, userId, startDate, endDate) {
   return [];
 }
 
+async function searchTasks(cookieHeader, keyword) {
+  const res = await fetch(SAKURA_CALENDAR_URL, {
+    method: 'POST',
+    headers: {
+      accept: 'text/x-component',
+      'content-type': 'text/plain;charset=UTF-8',
+      cookie: cookieHeader,
+      origin: 'https://task.netizen.cloud',
+      referer: SAKURA_CALENDAR_URL,
+      'next-action': NEXT_ACTION_SEARCH_TASKS,
+      'next-router-state-tree': NEXT_ROUTER_STATE_TREE,
+    },
+    body: JSON.stringify([keyword]),
+    redirect: 'manual',
+  });
+
+  if (res.status >= 300 && res.status < 400) {
+    throw new Error(`HTTP ${res.status} Redirect — your SAKURA_COOKIE may be expired. Please refresh it in .env.`);
+  }
+  const text = await res.text();
+  if (res.status !== 200) {
+    throw new Error(`HTTP ${res.status}: ${text.slice(0, 200)}`);
+  }
+
+  for (const line of text.split(/\r?\n/)) {
+    if (line.startsWith('1:')) {
+      const parsed = JSON.parse(line.slice(2));
+      if (Array.isArray(parsed)) return parsed;
+    }
+  }
+  return [];
+}
+
 function loadProjectMap(env = {}) {
   let fileMap = {};
   if (fs.existsSync(PROJECT_MAP_PATH)) {
@@ -381,6 +415,7 @@ function parseArgs(argv) {
     mapList: false,
     mapSet: null,
     mapDel: null,
+    search: null,
     date: getLocalToday(),
     file: null,
     project: null,
@@ -411,6 +446,16 @@ function parseArgs(argv) {
       }
       opts.mapDel = key.toUpperCase();
       i += 1;
+    } else if (arg === '--search') {
+      const kw = argv[i + 1];
+      if (!kw || kw.startsWith('--')) {
+        console.error('❌ Usage: node sakura_sync.mjs --search "<keyword>"');
+        process.exit(1);
+      }
+      opts.search = kw.trim();
+      i += 1;
+    } else if (arg.startsWith('--search=')) {
+      opts.search = arg.slice('--search='.length).trim();
     } else if (arg.startsWith('--date=')) opts.date = arg.slice('--date='.length).trim();
     else if (arg.startsWith('--file=')) opts.file = arg.slice('--file='.length).trim();
     else if (arg.startsWith('--project=')) opts.project = arg.slice('--project='.length).trim();
@@ -432,6 +477,7 @@ Options:
   --map-list                   List all Sakura -> Origami project name mappings (project_map.json)
   --map-set <KEY> "<NAME>"     Add or update a Sakura -> Origami project mapping
   --map-del <KEY>              Delete a Sakura -> Origami project mapping
+  --search "<keyword>"         Search Sakura tasks by keyword to find Task IDs
   --dry-run                    Preview schedule & payloads without calling Sakura/Origami write APIs
   -h, --help                   Show this help
 `);
@@ -496,6 +542,33 @@ async function main() {
 
   const standupStart = env.STANDUP_START || '09:00';
   const standupEnd = env.STANDUP_END || '10:00';
+
+  // Mode S: --search "<keyword>"
+  if (opts.search) {
+    if (!jwt || !jwtPayload?.userId) {
+      console.error('❌ Missing or invalid SAKURA_COOKIE in .env (required to search Sakura tasks).');
+      process.exit(1);
+    }
+    console.log(`\n🔎 Searching Sakura tasks for "${opts.search}"...`);
+    const tasks = await searchTasks(cookieHeader, opts.search);
+    if (tasks.length === 0) {
+      console.log(`ℹ️  No tasks found matching "${opts.search}".`);
+      return;
+    }
+    console.table(
+      tasks.slice(0, 15).map((t) => ({
+        TaskId: t.id,
+        Project: (t.projectId || '').replace(/^P_/, ''),
+        Status: t.status || '-',
+        Assignee: t.assignee?.name || '-',
+        Title: (t.title || '').trim(),
+      }))
+    );
+    if (tasks.length > 15) {
+      console.log(`... and ${tasks.length - 15} more. Refine your keyword to narrow results.`);
+    }
+    return;
+  }
 
   // Mode 0: --sync-origami
   if (opts.syncOrigami) {
@@ -672,7 +745,7 @@ async function main() {
         startTime,
         endTime,
         minutes: slot.minutes,
-        taskId: entry.taskId,
+        taskId: entry.taskId || env.DEFAULT_TASK_ID || 'T_STD_13',
         description: entry.description,
         type: entry.type || 'actual',
         userId,
@@ -715,7 +788,7 @@ async function main() {
         startTime,
         endTime,
         minutes: slot.minutes,
-        taskId: entry.taskId,
+        taskId: entry.taskId || env.DEFAULT_TASK_ID || 'T_STD_13',
         description: entry.description,
         type: entry.type || 'actual',
         userId,

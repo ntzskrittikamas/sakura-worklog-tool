@@ -47,6 +47,7 @@ javascript:(()=>{if(!location.href.includes('task.netizen.cloud/sakura')){locati
 | `node sakura_sync.mjs --map-list` | ดูตาราง Mapping ชื่อ Project ระหว่าง Sakura ↔ Origami (`project_map.json`) |
 | `node sakura_sync.mjs --map-set <KEY> "<Origami Name>"` | เพิ่ม/แก้ไข Mapping เช่น `--map-set OC "OC : SAP S/4HANA Public Cloud IMP Project"` |
 | `node sakura_sync.mjs --map-del <KEY>` | ลบ Mapping ออกจาก `project_map.json` |
+| `node sakura_sync.mjs --search "<keyword>"` | ค้นหา Sakura Task ID จากคำสำคัญ (ไม่ต้องเปิด Browser) |
 
 *(สำหรับ `--sync-origami`: ตั้งค่า `ORIGAMI_EMAIL` และ `ORIGAMI_PASSWORD` ใน `.env` ก่อน สคริปต์จะอ่าน Mapping จากไฟล์ `project_map.json` อัตโนมัติ หรือ override เฉพาะครั้งด้วย `--project="..."` และ `--activity-type="..."`)*
 
@@ -87,7 +88,14 @@ When the user types:
 1. **Resolve `taskId`**:
    - Use the `taskId` provided in the command if present (e.g., `T_OC_123`, `T_STD_13`).
    - Otherwise, infer it from the current chat context, active folder name, or current Git branch name.
-   - If still unknown, ask the user **one short question** for the `taskId` before writing.
+   - **If still unknown (e.g. developer never mentioned a Sakura task in chat)**:
+     1. Extract a short keyword from the work discussed (e.g., program name, form name, or feature) and run:
+        ```bash
+        node sakura_sync.mjs --search "<keyword>"
+        ```
+     2. If there is **1 clear match**, use that `taskId` directly.
+     3. If there are **multiple matches**, show a short numbered list (`1, 2, 3`) and ask the user to pick one.
+     4. If **no match** is found, ask the user **one short question** for the `taskId` (or use `DEFAULT_TASK_ID` from `.env` if configured).
 2. **Summarize Description**:
    - Summarize the work discussed in the current chat into **1 concise line (max 60 characters)** in English or Thai matching the user's style.
 3. **Target File Location (Strict)**:
