@@ -73,6 +73,19 @@ javascript:(()=>{if(!location.href.includes('task.netizen.cloud/sakura')){locati
 - `time` รองรับทั้งช่วงเวลาตรง ๆ (`"10:00-12:00"`) และระยะเวลา (`"2h"`, `"1.5h"`, `"30m"`, `"1h30m"`)
 - ถ้าระบุเป็นระยะเวลา สคริปต์จะจัดเวลาต่อจาก `STANDUP_END` (`10:00`) และ **ข้ามพักเที่ยง `12:00-13:00` ให้อัตโนมัติ** (หากงานคร่อมเที่ยงจะแบ่งเป็น 2 ช่วงก่อน-หลังเที่ยงให้ครบนาที)
 
+### 4. คำสั่งจัดการ Sakura Task & Attachments (`sakura_task.mjs` — Zero-Browser, Internal Only Default)
+
+ใช้จัดการอ่านข้อมูล Task, แก้ไข `Solution Details`, ลบไฟล์แนบเก่า, และอัปโหลด `test_result_*.html` ขึ้น Sakura โดยไม่ต้องเปิด Browser (**ค่าเริ่มต้นบังคับ `Internal Only` / `isExternalVisible: false` เสมอ เพื่อไม่ให้ไฟล์ภายในหลุดไปแสดงฝั่งลูกค้า**):
+
+| คำสั่ง | ความหมาย |
+|---|---|
+| `node sakura_task.mjs --task=T_OC_338 --get` | อ่าน Title, Status, `Solution Details`, และรายการ Attachments พร้อมสถานะ `isExternalVisible` (แกะชื่อ Project จาก `T_<PROJECT>_*` ให้อัตโนมัติ) |
+| `node sakura_task.mjs --task=T_OC_338 --delete-prefix=test_result_` | ลบไฟล์แนบที่ขึ้นต้นด้วย `test_result_` ออกทั้งหมด |
+| `node sakura_task.mjs --task=T_OC_338 --upload="path/to/test_result.html"` | อัปโหลดไฟล์แนบใหม่แบบ **`Internal Only` (`isExternalVisible: false`)** (คั่นหลายไฟล์ด้วย `,` ได้) |
+| `node sakura_task.mjs --task=T_OC_338 --internal-only=test_result_` | บังคับเปลี่ยนไฟล์แนบเดิมที่ขึ้นต้นด้วย `test_result_` ให้เป็น **`Internal Only` (`isExternalVisible: false`)** |
+| `node sakura_task.mjs --task=T_OC_338 --append-solution="[2026-12-25] Verified PASS"` | ต่อท้ายข้อความในช่อง `Solution Details` |
+| `node sakura_task.mjs --task=T_OC_338 --solution="Full text"` | เขียนทับช่อง `Solution Details` ทั้งหมด |
+
 ---
 
 ## ส่วนที่ 2: 🤖 Instructions for AI Agents
